@@ -250,6 +250,8 @@ export type CourseLesson = {
   subcourseId: string;
   title: string;
   description: string;
+  vdoCipherVideoId: string | null;
+  vdoCipherVideoStatus: "processing" | "ready";
   videoUrl: string | null;
   pdfUrl: string | null;
   completed: boolean;
@@ -260,12 +262,18 @@ function mapLesson(
   row: Database["public"]["Tables"]["course_lessons"]["Row"],
   completed = false,
 ): CourseLesson {
+  if (row.vdocipher_video_status !== "processing" && row.vdocipher_video_status !== "ready") {
+    throw new Error("La lección tiene un estado de video de VdoCipher inválido");
+  }
+
   return {
     id: row.id,
     courseId: row.course_id,
     subcourseId: row.subcourse_id,
     title: row.title,
     description: row.description,
+    vdoCipherVideoId: row.vdocipher_video_id ?? null,
+    vdoCipherVideoStatus: row.vdocipher_video_status,
     videoUrl: row.video_url ?? null,
     pdfUrl: row.pdf_url ?? null,
     completed,
@@ -599,6 +607,37 @@ export const adminListLessons = createServerFn({ method: "GET" })
     return (rows ?? []).map((row) => mapLesson(row));
   });
 
+export const adminListVdoCipherVideos = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: { page?: number; query?: string }) => {
+    const page = input?.page ?? 1;
+    const query = input?.query?.trim() ?? "";
+    if (!Number.isInteger(page) || page < 1 || page > 10000) {
+      throw new Error("La página de videos no es válida");
+    }
+    if (query.length > 200) throw new Error("La búsqueda no puede superar 200 caracteres");
+    return { page, query };
+  })
+  .handler(async ({ data, context }) => {
+    await assertAdmin(context);
+    const { listVdoCipherVideos } = await import("@/lib/vdocipher.server");
+    return listVdoCipherVideos(data);
+  });
+
+export const adminCreateVdoCipherUploadCredentials = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: { title: string }) => {
+    const title = input?.title?.trim() ?? "";
+    if (!title) throw new Error("El video necesita un título");
+    if (title.length > 200) throw new Error("El título no puede superar 200 caracteres");
+    return { title };
+  })
+  .handler(async ({ data, context }) => {
+    await assertAdmin(context);
+    const { createVdoCipherUploadCredentials } = await import("@/lib/vdocipher.server");
+    return createVdoCipherUploadCredentials(data);
+  });
+
 export const adminUpsertLesson = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator(
@@ -608,6 +647,8 @@ export const adminUpsertLesson = createServerFn({ method: "POST" })
       subcourseId: string;
       title: string;
       description: string;
+      vdoCipherVideoId?: string | null;
+      vdoCipherVideoStatus?: "processing" | "ready";
       videoUrl?: string | null;
       pdfUrl?: string | null;
       sortOrder: number;
@@ -616,12 +657,18 @@ export const adminUpsertLesson = createServerFn({ method: "POST" })
       if (!title) throw new Error("El título de la lección es obligatorio");
       if (!input.courseId) throw new Error("Falta el curso");
       if (!input.subcourseId) throw new Error("Falta el subcurso");
+      const vdoCipherVideoStatus = input.vdoCipherVideoStatus ?? "ready";
+      if (vdoCipherVideoStatus !== "processing" && vdoCipherVideoStatus !== "ready") {
+        throw new Error("El estado del video de VdoCipher no es válido");
+      }
       return {
         id: input.id,
         courseId: input.courseId,
         subcourseId: input.subcourseId,
         title,
         description: input.description?.trim() ?? "",
+        vdoCipherVideoId: input.vdoCipherVideoId?.trim() || null,
+        vdoCipherVideoStatus,
         videoUrl: input.videoUrl ?? null,
         pdfUrl: input.pdfUrl ?? null,
         sortOrder: Number.isFinite(input.sortOrder) ? input.sortOrder : 0,
@@ -637,7 +684,9 @@ export const adminUpsertLesson = createServerFn({ method: "POST" })
       subcourse_id: data.subcourseId,
       title: data.title,
       description: data.description,
-      video_url: data.videoUrl,
+      vdocipher_video_id: data.vdoCipherVideoId,
+      vdocipher_video_status: data.vdoCipherVideoId ? data.vdoCipherVideoStatus : "ready",
+      video_url: data.vdoCipherVideoId ? null : data.videoUrl,
       pdf_url: data.pdfUrl,
       sort_order: data.sortOrder,
     };
@@ -660,6 +709,34 @@ export const adminUpsertLesson = createServerFn({ method: "POST" })
     return { ok: true, id: created.id };
   });
 
+export const getCourseLessonPlayback = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: { lessonId: string }) => {
+    if (!input?.lessonId) throw new Error("Falta la lección");
+    return { lessonId: input.lessonId };
+  })
+  .handler(async ({ data, context }) => {
+    const { isAdmin } = await requireCourseAccess(context);
+    await assertLessonAvailable(data.lessonId, isAdmin);
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: lesson, error } = await supabaseAdmin
+      .from("course_lessons")
+      .select("vdocipher_video_id, vdocipher_video_status")
+      .eq("id", data.lessonId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!lesson?.vdocipher_video_id) {
+      throw new Error("Esta lección todavía no tiene un video de VdoCipher asignado");
+    }
+    if (lesson.vdocipher_video_status !== "ready") {
+      throw new Error("El video todavía se está procesando en VdoCipher");
+    }
+
+    const { createVdoCipherPlayback } = await import("@/lib/vdocipher.server");
+    return createVdoCipherPlayback({ videoId: lesson.vdocipher_video_id });
+  });
+
 export const adminDeleteLesson = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: { id: string }) => {
@@ -674,10 +751,7 @@ export const adminDeleteLesson = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
-// El video se sube directo del navegador a Supabase Storage (no pasa por
-// esta función de servidor) para evitar límites de tamaño de payload. Esta
-// función solo genera una URL firmada de subida y valida que quien la pide
-// sea admin.
+// This upload is used for public media on the Club landing page, not course lessons.
 export const adminCreateLessonVideoUploadUrl = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: { fileName: string }) => {

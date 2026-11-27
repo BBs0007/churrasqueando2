@@ -27,10 +27,12 @@ import {
   completeCourseLesson,
   startCourseLessonWatch,
   recordCourseLessonWatch,
+  getCourseLessonPlayback,
   type ClubCourse,
 } from "@/lib/courses.functions";
 import { ClubShell } from "@/components/ClubShell";
 import { CourseLessonComments } from "@/components/CourseLessonComments";
+import { VdoCipherPlayer, type VdoCipherVideoControls } from "@/components/VdoCipherPlayer";
 import { Button } from "@/components/ui/button";
 import { CLUB, COURSES_LAUNCH_AT } from "@/lib/club";
 
@@ -253,6 +255,7 @@ function CourseDetail({
 }) {
   const fetchSubcourses = useServerFn(getPublicCourseSubcourses);
   const fetchLessons = useServerFn(getPublicCourseLessons);
+  const fetchVdoCipherPlayback = useServerFn(getCourseLessonPlayback);
   const startLessonWatch = useServerFn(startCourseLessonWatch);
   const recordLessonWatch = useServerFn(recordCourseLessonWatch);
   const saveLessonCompletion = useServerFn(completeCourseLesson);
@@ -272,6 +275,7 @@ function CourseDetail({
   const list = lessons.data ?? [];
   const [activeId, setActiveId] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const vdoCipherPlayerRef = useRef<VdoCipherVideoControls>(null);
   const watchSessionRef = useRef<string | null>(null);
   const watchStartPendingRef = useRef(false);
   const watchErrorShownRef = useRef(false);
@@ -279,12 +283,35 @@ function CourseDetail({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [watchSessionId, setWatchSessionId] = useState<string | null>(null);
   const [videoEnded, setVideoEnded] = useState(false);
+  const [vdoPlayerReady, setVdoPlayerReady] = useState(false);
+  const [vdoPlayerError, setVdoPlayerError] = useState<string | null>(null);
 
   const active = list.find((l) => l.id === activeId) ?? list[0] ?? null;
   const activeIndex = active ? list.findIndex((lesson) => lesson.id === active.id) : -1;
+  const vdoPlayback = useQuery({
+    queryKey: ["club", "course-lesson-playback", active?.id],
+    queryFn: () => fetchVdoCipherPlayback({ data: { lessonId: active!.id } }),
+    enabled:
+      unlocked &&
+      !!active?.vdoCipherVideoId &&
+      active.vdoCipherVideoStatus === "ready" &&
+      (isMember || isAdmin),
+    staleTime: 0,
+    refetchOnMount: "always",
+    retry: false,
+  });
+  const vdoPlayerSrc = vdoPlayback.data
+    ? `https://player.vdocipher.com/v2/?${new URLSearchParams({
+        otp: vdoPlayback.data.otp,
+        playbackInfo: vdoPlayback.data.playbackInfo,
+      }).toString()}`
+    : null;
+
   useEffect(() => {
     setIsPlaying(false);
     setVideoEnded(!!active?.completed);
+    setVdoPlayerReady(false);
+    setVdoPlayerError(null);
     watchSessionRef.current = null;
     watchStartPendingRef.current = false;
     watchErrorShownRef.current = false;
@@ -293,11 +320,12 @@ function CourseDetail({
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.playbackRate = playbackRate;
+    if (vdoCipherPlayerRef.current) vdoCipherPlayerRef.current.playbackRate = playbackRate;
   }, [playbackRate]);
 
   const sendWatchHeartbeat = useCallback(
     async (sessionId: string, ended = false) => {
-      const video = videoRef.current;
+      const video = vdoCipherPlayerRef.current ?? videoRef.current;
       if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
       await recordLessonWatch({
         data: {
@@ -509,7 +537,79 @@ function CourseDetail({
               className="relative aspect-video overflow-hidden rounded-xl bg-black"
               onContextMenu={(event) => event.preventDefault()}
             >
-              {active?.videoUrl ? (
+              {active?.vdoCipherVideoId && active.vdoCipherVideoStatus === "processing" ? (
+                <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-white/60">
+                  <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                  <p className="text-sm">VdoCipher está procesando este video.</p>
+                  <p className="text-xs">
+                    Estará disponible cuando el administrador lo marque listo.
+                  </p>
+                </div>
+              ) : active?.vdoCipherVideoId ? (
+                vdoPlayback.isLoading ? (
+                  <div className="flex h-full w-full items-center justify-center">
+                    <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                  </div>
+                ) : vdoPlayback.isError ? (
+                  <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-sm text-red-300">
+                    <p>
+                      {vdoPlayback.error instanceof Error
+                        ? vdoPlayback.error.message
+                        : "No se pudo autorizar la reproducción en VdoCipher."}
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void vdoPlayback.refetch()}
+                    >
+                      Reintentar
+                    </Button>
+                  </div>
+                ) : vdoPlayerError ? (
+                  <p
+                    role="alert"
+                    className="flex h-full items-center justify-center px-4 text-center text-sm text-red-300"
+                  >
+                    {vdoPlayerError}
+                  </p>
+                ) : vdoPlayerSrc && active ? (
+                  <VdoCipherPlayer
+                    key={`${active.id}-${vdoPlayback.data?.otp}`}
+                    ref={vdoCipherPlayerRef}
+                    src={vdoPlayerSrc}
+                    playbackRate={playbackRate}
+                    onReady={() => setVdoPlayerReady(true)}
+                    onLoadedMetadata={() => void startWatchSession()}
+                    onPlay={() => {
+                      setIsPlaying(true);
+                      void startWatchSession();
+                    }}
+                    onPause={() => {
+                      setIsPlaying(false);
+                      const sessionId = watchSessionRef.current;
+                      if (sessionId && !vdoCipherPlayerRef.current?.ended) {
+                        void sendWatchHeartbeat(sessionId).catch((error: unknown) => {
+                          if (!watchErrorShownRef.current) {
+                            toast.error(
+                              error instanceof Error
+                                ? error.message
+                                : "No se pudo guardar el avance del video",
+                            );
+                            watchErrorShownRef.current = true;
+                          }
+                        });
+                      }
+                    }}
+                    onEnded={() => void handleVideoEnded()}
+                    onError={(message) => setVdoPlayerError(message)}
+                  />
+                ) : (
+                  <div className="flex h-full items-center justify-center text-sm text-white/50">
+                    No se pudo obtener el reproductor de VdoCipher.
+                  </div>
+                )
+              ) : active?.videoUrl ? (
                 <>
                   <video
                     ref={videoRef}
@@ -558,11 +658,23 @@ function CourseDetail({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={!active?.videoUrl}
+                  disabled={
+                    (!active?.videoUrl && !active?.vdoCipherVideoId) ||
+                    (!!active?.vdoCipherVideoId &&
+                      (active.vdoCipherVideoStatus !== "ready" || !vdoPlayerReady))
+                  }
                   onClick={() => {
-                    if (!videoRef.current) return;
-                    if (videoRef.current.paused) void videoRef.current.play();
-                    else videoRef.current.pause();
+                    const video = vdoCipherPlayerRef.current ?? videoRef.current;
+                    if (!video) return;
+                    if (video.paused) {
+                      void video.play().catch((error: unknown) => {
+                        toast.error(
+                          error instanceof Error ? error.message : "No se pudo reproducir el video",
+                        );
+                      });
+                    } else {
+                      void video.pause();
+                    }
                   }}
                   aria-label={isPlaying ? "Pausar video" : "Reproducir video"}
                 >
@@ -598,6 +710,9 @@ function CourseDetail({
                     const rate = Number(event.target.value);
                     setPlaybackRate(rate);
                     if (videoRef.current) videoRef.current.playbackRate = rate;
+                    if (vdoCipherPlayerRef.current) {
+                      vdoCipherPlayerRef.current.playbackRate = rate;
+                    }
                   }}
                   className="rounded-md border border-white/15 bg-black px-2 py-1 text-white"
                   aria-label="Velocidad de reproducción"
@@ -622,7 +737,8 @@ function CourseDetail({
               }}
               disabled={
                 !isMember ||
-                !active?.videoUrl ||
+                (!active?.videoUrl && !active?.vdoCipherVideoId) ||
+                active?.vdoCipherVideoStatus === "processing" ||
                 active.completed ||
                 !videoEnded ||
                 !watchSessionId ||
