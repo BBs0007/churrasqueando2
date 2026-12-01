@@ -277,6 +277,7 @@ function CourseDetail({
   const videoRef = useRef<HTMLVideoElement>(null);
   const vdoCipherPlayerRef = useRef<VdoCipherVideoControls>(null);
   const watchSessionRef = useRef<string | null>(null);
+  const watchSessionPromiseRef = useRef<Promise<string | null> | null>(null);
   const watchStartPendingRef = useRef(false);
   const watchErrorShownRef = useRef(false);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -316,6 +317,7 @@ function CourseDetail({
     watchStartPendingRef.current = false;
     watchErrorShownRef.current = false;
     setWatchSessionId(null);
+    watchSessionPromiseRef.current = null;
   }, [active?.completed, active?.id]);
 
   useEffect(() => {
@@ -340,43 +342,45 @@ function CourseDetail({
     [recordLessonWatch],
   );
 
-  const startWatchSession = async () => {
-    if (!active || active.completed || !isMember) {
-      return;
-    }
-    if (watchSessionRef.current) {
+  const ensureWatchSession = async (): Promise<string | null> => {
+    if (!active || active.completed || !isMember) return null;
+    if (watchSessionRef.current) return watchSessionRef.current;
+    if (watchSessionPromiseRef.current) return watchSessionPromiseRef.current;
+    if (watchStartPendingRef.current) return null;
+
+    watchStartPendingRef.current = true;
+    const lessonId = active.id;
+    const promise = (async () => {
       try {
-        await sendWatchHeartbeat(watchSessionRef.current);
+        const { sessionId } = await startLessonWatch({ data: { lessonId } });
+        watchSessionRef.current = sessionId;
+        setWatchSessionId(sessionId);
+        await sendWatchHeartbeat(sessionId);
+        return sessionId;
       } catch (error) {
         if (!watchErrorShownRef.current) {
           toast.error(
-            error instanceof Error ? error.message : "No se pudo guardar el avance del video",
+            error instanceof Error ? error.message : "No se pudo iniciar el seguimiento",
           );
           watchErrorShownRef.current = true;
         }
+        return null;
+      } finally {
+        watchStartPendingRef.current = false;
+        watchSessionPromiseRef.current = null;
       }
-      return;
-    }
-    if (watchStartPendingRef.current) return;
-    watchStartPendingRef.current = true;
-    try {
-      const { sessionId } = await startLessonWatch({ data: { lessonId: active.id } });
-      watchSessionRef.current = sessionId;
-      setWatchSessionId(sessionId);
-      await sendWatchHeartbeat(sessionId);
-    } catch (error) {
-      if (!watchErrorShownRef.current) {
-        toast.error(error instanceof Error ? error.message : "No se pudo iniciar el seguimiento");
-        watchErrorShownRef.current = true;
-      }
-    } finally {
-      watchStartPendingRef.current = false;
-    }
+    })();
+    watchSessionPromiseRef.current = promise;
+    return promise;
+  };
+
+  const startWatchSession = () => {
+    void ensureWatchSession();
   };
 
   const handleVideoEnded = async () => {
     setIsPlaying(false);
-    const sessionId = watchSessionRef.current;
+    const sessionId = await ensureWatchSession();
     if (!sessionId) {
       toast.error("No se pudo validar la reproducción. Vuelve a reproducir el video.");
       return;
@@ -384,6 +388,12 @@ function CourseDetail({
     try {
       await sendWatchHeartbeat(sessionId, true);
       setVideoEnded(true);
+      if (active && isMember) {
+        completeMutation.mutate({
+          lessonId: active.id,
+          sessionId,
+        });
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "No se pudo validar el final del video");
     }

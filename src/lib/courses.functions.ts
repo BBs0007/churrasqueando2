@@ -374,7 +374,12 @@ function validateExamQuestions(input: unknown): CourseExamQuestion[] {
   });
 }
 
-async function assertSubcourseLessonsCompleted(subcourseId: string, userId: string) {
+async function assertSubcourseLessonsCompleted(
+  subcourseId: string,
+  userId: string,
+  isAdmin = false,
+) {
+  if (isAdmin) return;
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { data: lessons, error: lessonsError } = await supabaseAdmin
     .from("course_lessons")
@@ -884,10 +889,10 @@ export const getCourseSubcourseAssessment = createServerFn({ method: "GET" })
     return input;
   })
   .handler(async ({ data, context }) => {
-    const { isMember } = await requireCourseAccess(context);
-    if (!isMember) throw new Error("Solo los socios activos pueden realizar las evaluaciones");
-    await assertSubcourseAvailable(data.subcourseId, false);
-    await assertSubcourseLessonsCompleted(data.subcourseId, context.userId);
+    const { isMember, isAdmin } = await requireCourseAccess(context);
+    if (!isMember && !isAdmin) throw new Error("Solo los socios activos pueden realizar las evaluaciones");
+    await assertSubcourseAvailable(data.subcourseId, isAdmin);
+    await assertSubcourseLessonsCompleted(data.subcourseId, context.userId, isAdmin);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: row, error } = await supabaseAdmin
       .from("club_subcourses")
@@ -912,10 +917,10 @@ export const submitCourseSubcourseExam = createServerFn({ method: "POST" })
     return { subcourseId: input.subcourseId, answers: input.answers };
   })
   .handler(async ({ data, context }) => {
-    const { isMember } = await requireCourseAccess(context);
-    if (!isMember) throw new Error("Solo los socios activos pueden realizar las evaluaciones");
-    await assertSubcourseAvailable(data.subcourseId, false);
-    await assertSubcourseLessonsCompleted(data.subcourseId, context.userId);
+    const { isMember, isAdmin } = await requireCourseAccess(context);
+    if (!isMember && !isAdmin) throw new Error("Solo los socios activos pueden realizar las evaluaciones");
+    await assertSubcourseAvailable(data.subcourseId, isAdmin);
+    await assertSubcourseLessonsCompleted(data.subcourseId, context.userId, isAdmin);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: row, error } = await supabaseAdmin
       .from("club_subcourses")
@@ -997,10 +1002,10 @@ export const createCoursePracticalEvidenceUploadUrl = createServerFn({ method: "
     },
   )
   .handler(async ({ data, context }) => {
-    const { isMember } = await requireCourseAccess(context);
-    if (!isMember) throw new Error("Solo los socios activos pueden enviar evidencias");
-    await assertSubcourseAvailable(data.subcourseId, false);
-    await assertSubcourseLessonsCompleted(data.subcourseId, context.userId);
+    const { isMember, isAdmin } = await requireCourseAccess(context);
+    if (!isMember && !isAdmin) throw new Error("Solo los socios activos pueden enviar evidencias");
+    await assertSubcourseAvailable(data.subcourseId, isAdmin);
+    await assertSubcourseLessonsCompleted(data.subcourseId, context.userId, isAdmin);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: subcourse, error: subcourseError } = await supabaseAdmin
       .from("club_subcourses")
@@ -1037,10 +1042,10 @@ export const submitCoursePracticalEvidence = createServerFn({ method: "POST" })
     return { subcourseId: input.subcourseId, evidencePath: input.evidencePath, note };
   })
   .handler(async ({ data, context }) => {
-    const { isMember } = await requireCourseAccess(context);
-    if (!isMember) throw new Error("Solo los socios activos pueden enviar evidencias");
-    await assertSubcourseAvailable(data.subcourseId, false);
-    await assertSubcourseLessonsCompleted(data.subcourseId, context.userId);
+    const { isMember, isAdmin } = await requireCourseAccess(context);
+    if (!isMember && !isAdmin) throw new Error("Solo los socios activos pueden enviar evidencias");
+    await assertSubcourseAvailable(data.subcourseId, isAdmin);
+    await assertSubcourseLessonsCompleted(data.subcourseId, context.userId, isAdmin);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: subcourse, error: subcourseError } = await supabaseAdmin
       .from("club_subcourses")
