@@ -385,8 +385,6 @@ export type Database = {
           subcourse_id: string;
           title: string;
           updated_at: string;
-          vdocipher_video_id: string | null;
-          vdocipher_video_status: string;
           video_url: string | null;
         };
         Insert: {
@@ -399,8 +397,6 @@ export type Database = {
           subcourse_id: string;
           title: string;
           updated_at?: string;
-          vdocipher_video_id?: string | null;
-          vdocipher_video_status?: string;
           video_url?: string | null;
         };
         Update: {
@@ -413,8 +409,6 @@ export type Database = {
           subcourse_id?: string;
           title?: string;
           updated_at?: string;
-          vdocipher_video_id?: string | null;
-          vdocipher_video_status?: string;
           video_url?: string | null;
         };
         Relationships: [];

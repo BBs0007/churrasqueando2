@@ -31,9 +31,7 @@ import {
   adminListLessons,
   adminUpsertLesson,
   adminDeleteLesson,
-  adminCreateLessonVideoUploadUrl,
-  adminListVdoCipherVideos,
-  adminCreateVdoCipherUploadCredentials,
+  adminCreatePublicCourseVideoUploadUrl,
   adminCreateLessonPdfUploadUrl,
   adminListCoursePracticalSubmissions,
   adminReviewCoursePracticalSubmission,
@@ -133,56 +131,10 @@ function errorMessage(error: unknown, fallback: string) {
 }
 
 const MAX_LESSON_UPLOAD_SIZE = 1024 * 1024 * 1024;
-const MAX_VDOCIPHER_UPLOAD_SIZE = 5 * 1024 * 1024 * 1024;
 const TUS_CHUNK_SIZE = 6 * 1024 * 1024;
 
-type VdoCipherUploadPayload = {
-  policy: string;
-  key: string;
-  "x-amz-signature": string;
-  "x-amz-algorithm": string;
-  "x-amz-date": string;
-  "x-amz-credential": string;
-  uploadLink: string;
-};
-
-function uploadVideoToVdoCipher(
-  file: File,
-  payload: VdoCipherUploadPayload,
-  onProgress: (percentage: number) => void,
-): Promise<void> {
-  const formData = new FormData();
-  formData.append("key", payload.key);
-  formData.append("policy", payload.policy);
-  formData.append("x-amz-algorithm", payload["x-amz-algorithm"]);
-  formData.append("x-amz-credential", payload["x-amz-credential"]);
-  formData.append("x-amz-date", payload["x-amz-date"]);
-  formData.append("x-amz-signature", payload["x-amz-signature"]);
-  formData.append("success_action_status", "201");
-  formData.append("file", file);
-
-  return new Promise((resolve, reject) => {
-    const request = new XMLHttpRequest();
-    request.open("POST", payload.uploadLink);
-    request.upload.addEventListener("progress", (event) => {
-      if (event.lengthComputable) {
-        onProgress(Math.round((event.loaded / event.total) * 100));
-      }
-    });
-    request.addEventListener("load", () => {
-      if (request.status >= 200 && request.status < 300) resolve();
-      else reject(new Error(`VdoCipher rechazó la carga (HTTP ${request.status}).`));
-    });
-    request.addEventListener("error", () =>
-      reject(new Error("No se pudo conectar con el almacenamiento de VdoCipher.")),
-    );
-    request.addEventListener("abort", () => reject(new Error("La carga del video fue cancelada.")));
-    request.send(formData);
-  });
-}
-
 async function uploadLessonFile(
-  bucketName: "course-materials",
+  bucketName: "course-materials" | "course-videos",
   path: string,
   file: File,
   contentType: string,
@@ -244,7 +196,7 @@ function AdminCursos() {
   const uploadImage = useServerFn(adminUploadCourseImage);
   const fetchPageContent = useServerFn(getClubContent);
   const savePageContent = useServerFn(adminSaveClubContent);
-  const createVideoUploadUrl = useServerFn(adminCreateLessonVideoUploadUrl);
+  const createVideoUploadUrl = useServerFn(adminCreatePublicCourseVideoUploadUrl);
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -335,7 +287,9 @@ function AdminCursos() {
       throw new Error("Usa un video MP4, WebM u OGG");
     }
     if (file.size > 100 * 1024 * 1024) throw new Error("El video no debe superar 100 MB");
-    const signed = await createVideoUploadUrl({ data: { fileName: file.name } });
+    const signed = await createVideoUploadUrl({
+      data: { fileName: file.name, contentType: file.type, size: file.size },
+    });
     const { supabase } = await import("@/integrations/supabase/client");
     const { error } = await supabase.storage
       .from("course-videos")
@@ -1402,8 +1356,6 @@ function emptyLessonForm() {
     id: undefined as string | undefined,
     title: "",
     description: "",
-    vdoCipherVideoId: "",
-    vdoCipherVideoStatus: "ready" as "processing" | "ready",
     videoUrl: "",
     pdfUrl: "",
     sortOrder: "0",
@@ -1420,11 +1372,10 @@ function LessonsDialog({
   const fetchLessons = useServerFn(adminListLessons);
   const upsertLesson = useServerFn(adminUpsertLesson);
   const deleteLesson = useServerFn(adminDeleteLesson);
-  const fetchVdoCipherVideos = useServerFn(adminListVdoCipherVideos);
-  const createVdoCipherUploadCredentials = useServerFn(adminCreateVdoCipherUploadCredentials);
+  const createVideoUploadUrl = useServerFn(adminCreatePublicCourseVideoUploadUrl);
   const createPdfUploadUrl = useServerFn(adminCreateLessonPdfUploadUrl);
   const queryClient = useQueryClient();
-  const vdoCipherUploadInputRef = useRef<HTMLInputElement>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
 
   const lessons = useQuery({
@@ -1433,22 +1384,11 @@ function LessonsDialog({
   });
 
   const [form, setForm] = useState(emptyLessonForm());
-  const [uploadingVdoVideo, setUploadingVdoVideo] = useState(false);
-  const [vdoUploadProgress, setVdoUploadProgress] = useState(0);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
+  const [videoUploadProgress, setVideoUploadProgress] = useState(0);
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [pdfUploadProgress, setPdfUploadProgress] = useState(0);
   const [deleteTarget, setDeleteTarget] = useState<CourseLesson | null>(null);
-  const [showVdoCatalog, setShowVdoCatalog] = useState(false);
-  const [videoSearchInput, setVideoSearchInput] = useState("");
-  const [videoSearch, setVideoSearch] = useState("");
-  const [videoPage, setVideoPage] = useState(1);
-
-  const vdoCipherVideos = useQuery({
-    queryKey: ["admin", "vdocipher-videos", videoSearch, videoPage],
-    queryFn: () => fetchVdoCipherVideos({ data: { query: videoSearch, page: videoPage } }),
-    enabled: showVdoCatalog,
-    staleTime: 60_000,
-  });
 
   const upsertMutation = useMutation({
     mutationFn: (vars: typeof form) =>
@@ -1459,8 +1399,6 @@ function LessonsDialog({
           subcourseId: subcourse.id,
           title: vars.title,
           description: vars.description,
-          vdoCipherVideoId: vars.vdoCipherVideoId || null,
-          vdoCipherVideoStatus: vars.vdoCipherVideoStatus,
           videoUrl: vars.videoUrl || null,
           pdfUrl: vars.pdfUrl || null,
           sortOrder: Number(vars.sortOrder) || 0,
@@ -1491,49 +1429,42 @@ function LessonsDialog({
       id: l.id,
       title: l.title,
       description: l.description,
-      vdoCipherVideoId: l.vdoCipherVideoId ?? "",
-      vdoCipherVideoStatus: l.vdoCipherVideoStatus,
       videoUrl: l.videoUrl ?? "",
       pdfUrl: l.pdfUrl ?? "",
       sortOrder: String(l.sortOrder),
     });
   };
 
-  const handleVdoCipherVideoChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLessonVideoChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith("video/")) {
-      toast.error("Selecciona un archivo de video");
+    if (!["video/mp4", "video/webm", "video/ogg"].includes(file.type)) {
+      toast.error("Usa un video MP4, WebM u OGG");
       return;
     }
-    if (file.size > MAX_VDOCIPHER_UPLOAD_SIZE) {
-      toast.error("El video no debe superar 5 GB");
+    if (file.size > MAX_LESSON_UPLOAD_SIZE) {
+      toast.error("El video no debe superar 1 GB");
       return;
     }
 
-    setUploadingVdoVideo(true);
-    setShowVdoCatalog(false);
-    setVdoUploadProgress(0);
+    setUploadingVideo(true);
+    setVideoUploadProgress(0);
     try {
-      const { videoId, clientPayload } = await createVdoCipherUploadCredentials({
-        data: { title: (form.title.trim() || file.name).slice(0, 200) },
+      const signed = await createVideoUploadUrl({
+        data: { fileName: file.name, contentType: file.type, size: file.size },
       });
-      await uploadVideoToVdoCipher(file, clientPayload, setVdoUploadProgress);
+      await uploadLessonFile("course-videos", signed.path, file, file.type, setVideoUploadProgress);
       setForm((current) => ({
         ...current,
-        vdoCipherVideoId: videoId,
-        vdoCipherVideoStatus: "processing",
-        videoUrl: "",
+        videoUrl: signed.publicUrl,
       }));
-      toast.success(
-        "Video subido. VdoCipher lo está procesando; guarda la lección y selecciónalo de nuevo cuando aparezca listo en la biblioteca.",
-      );
+      toast.success("Video subido a Supabase");
     } catch (error: unknown) {
-      toast.error(errorMessage(error, "No se pudo subir el video a VdoCipher"));
+      toast.error(errorMessage(error, "No se pudo subir el video"));
     } finally {
-      setUploadingVdoVideo(false);
-      setVdoUploadProgress(0);
-      if (vdoCipherUploadInputRef.current) vdoCipherUploadInputRef.current.value = "";
+      setUploadingVideo(false);
+      setVideoUploadProgress(0);
+      if (videoInputRef.current) videoInputRef.current.value = "";
     }
   };
 
@@ -1573,21 +1504,12 @@ function LessonsDialog({
   };
 
   const list = lessons.data ?? [];
-  const searchVdoCipherVideos = () => {
-    const query = videoSearchInput.trim();
-    if (query === videoSearch && videoPage === 1) {
-      void vdoCipherVideos.refetch();
-    } else {
-      setVideoPage(1);
-      setVideoSearch(query);
-    }
-  };
 
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !uploadingVdoVideo) onClose();
+        if (!open && !uploadingVideo) onClose();
       }}
     >
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
@@ -1616,13 +1538,7 @@ function LessonsDialog({
                     <p className="truncate text-sm font-medium text-foreground">{l.title}</p>
                     <p className="truncate text-xs text-muted-foreground">
                       {[
-                        l.vdoCipherVideoId
-                          ? l.vdoCipherVideoStatus === "processing"
-                            ? "VdoCipher · Procesando"
-                            : "Video protegido · VdoCipher"
-                          : l.videoUrl
-                            ? "Video anterior · Supabase"
-                            : "Sin video",
+                        l.videoUrl ? "Video cargado · Supabase" : "Sin video",
                         l.pdfUrl ? "PDF cargado" : null,
                       ]
                         .filter(Boolean)
@@ -1634,7 +1550,7 @@ function LessonsDialog({
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={uploadingVdoVideo}
+                    disabled={uploadingVideo}
                     onClick={() => openEdit(l)}
                   >
                     <Pencil className="h-3.5 w-3.5" />
@@ -1642,7 +1558,7 @@ function LessonsDialog({
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={uploadingVdoVideo}
+                    disabled={uploadingVideo}
                     onClick={() => setDeleteTarget(l)}
                   >
                     <Trash2 className="h-3.5 w-3.5 text-destructive" />
@@ -1689,194 +1605,63 @@ function LessonsDialog({
             />
           </div>
           <div className="space-y-2">
-            <Label>Video de VdoCipher</Label>
-            {form.vdoCipherVideoId ? (
-              <div className="rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs">
-                <p className="font-medium text-foreground">Video protegido asignado</p>
-                <p className="mt-1 break-all text-muted-foreground">ID: {form.vdoCipherVideoId}</p>
-                <p className="mt-1 text-muted-foreground">
-                  Estado: {form.vdoCipherVideoStatus === "ready" ? "Listo" : "Procesando"}
-                </p>
-              </div>
-            ) : form.videoUrl ? (
-              <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-amber-800 dark:text-amber-200">
-                Este video anterior está alojado en Supabase y no tiene protección DRM. Asígnale uno
-                de VdoCipher para reemplazarlo.
-              </div>
+            <Label htmlFor="l-video">Video de la lección (MP4, WebM u OGG, máximo 1 GB)</Label>
+            {form.videoUrl ? (
+              <a
+                href={form.videoUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="block truncate rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs text-primary"
+              >
+                Ver video cargado
+              </a>
             ) : (
-              <p className="text-xs text-muted-foreground">
-                Sube los videos en VdoCipher y luego asígnalos aquí a cada lección.
-              </p>
+              <p className="text-xs text-muted-foreground">Todavía no hay un video cargado.</p>
             )}
             <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={uploadingVdoVideo}
-                onClick={() => vdoCipherUploadInputRef.current?.click()}
+                disabled={uploadingVideo}
+                onClick={() => videoInputRef.current?.click()}
               >
-                {uploadingVdoVideo ? (
+                {uploadingVideo ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Upload className="h-3.5 w-3.5" />
                 )}
-                {uploadingVdoVideo ? `Subiendo ${vdoUploadProgress}%` : "Subir video aquí"}
+                {uploadingVideo
+                  ? `Subiendo ${videoUploadProgress}%`
+                  : form.videoUrl
+                    ? "Reemplazar video"
+                    : "Subir video"}
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={uploadingVdoVideo}
-                onClick={() => setShowVdoCatalog((open) => !open)}
-              >
-                {showVdoCatalog ? "Cerrar biblioteca" : "Elegir video de VdoCipher"}
-              </Button>
-              {form.vdoCipherVideoId && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={uploadingVdoVideo}
-                  onClick={() =>
-                    setForm((current) => ({
-                      ...current,
-                      vdoCipherVideoId: "",
-                      vdoCipherVideoStatus: "ready",
-                    }))
-                  }
-                >
-                  Quitar asignación
-                </Button>
-              )}
               {form.videoUrl && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  disabled={uploadingVdoVideo}
+                  disabled={uploadingVideo}
                   onClick={() => setForm((current) => ({ ...current, videoUrl: "" }))}
                 >
-                  Quitar video anterior
+                  Quitar video
                 </Button>
               )}
             </div>
-            {uploadingVdoVideo && (
+            {uploadingVideo && (
               <p role="status" className="text-xs text-muted-foreground">
-                Subiendo directamente a VdoCipher: {vdoUploadProgress}%
+                Subiendo video: {videoUploadProgress}%
               </p>
             )}
             <input
-              ref={vdoCipherUploadInputRef}
+              id="l-video"
+              ref={videoInputRef}
               type="file"
-              accept="video/*"
-              onChange={handleVdoCipherVideoChange}
+              accept="video/mp4,video/webm,video/ogg"
+              onChange={handleLessonVideoChange}
               className="hidden"
             />
-            {showVdoCatalog && (
-              <div className="space-y-3 rounded-lg border border-border p-3">
-                <div className="flex gap-2">
-                  <Input
-                    value={videoSearchInput}
-                    maxLength={200}
-                    placeholder="Buscar por nombre o ID"
-                    aria-label="Buscar video de VdoCipher"
-                    onChange={(event) => setVideoSearchInput(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        searchVdoCipherVideos();
-                      }
-                    }}
-                  />
-                  <Button type="button" variant="outline" onClick={searchVdoCipherVideos}>
-                    Buscar / actualizar
-                  </Button>
-                </div>
-                {vdoCipherVideos.isLoading ? (
-                  <div className="flex justify-center py-4">
-                    <Loader2 className="h-4 w-4 animate-spin text-primary" />
-                  </div>
-                ) : vdoCipherVideos.isError ? (
-                  <p role="alert" className="text-xs text-destructive">
-                    {errorMessage(vdoCipherVideos.error, "No se pudo cargar VdoCipher")}
-                  </p>
-                ) : (
-                  <>
-                    <div className="max-h-52 space-y-1 overflow-y-auto">
-                      {(vdoCipherVideos.data?.rows ?? [])
-                        .filter((video) => video.status === "ready")
-                        .map((video) => (
-                          <button
-                            key={video.id}
-                            type="button"
-                            className="flex w-full items-center justify-between gap-3 rounded-md px-2 py-2 text-left text-xs hover:bg-secondary"
-                            onClick={() => {
-                              setForm((current) => ({
-                                ...current,
-                                vdoCipherVideoId: video.id,
-                                vdoCipherVideoStatus: "ready",
-                                videoUrl: "",
-                              }));
-                              setShowVdoCatalog(false);
-                              setVideoSearchInput("");
-                              setVideoSearch("");
-                              setVideoPage(1);
-                            }}
-                          >
-                            <span className="min-w-0">
-                              <span className="block truncate font-medium">{video.title}</span>
-                              <span className="block truncate text-muted-foreground">
-                                {video.id}
-                              </span>
-                            </span>
-                            <span className="shrink-0 text-muted-foreground">
-                              {video.length === null
-                                ? ""
-                                : `${Math.floor(video.length / 60)}:${String(
-                                    video.length % 60,
-                                  ).padStart(2, "0")}`}
-                            </span>
-                          </button>
-                        ))}
-                      {(vdoCipherVideos.data?.rows ?? []).filter(
-                        (video) => video.status === "ready",
-                      ).length === 0 && (
-                        <p className="py-3 text-center text-xs text-muted-foreground">
-                          No hay videos listos en esta página.
-                        </p>
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between text-xs text-muted-foreground">
-                      <span>
-                        Página {videoPage} de{" "}
-                        {Math.max(1, Math.ceil((vdoCipherVideos.data?.count ?? 0) / 40))}
-                      </span>
-                      <div className="flex gap-2">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={videoPage <= 1}
-                          onClick={() => setVideoPage((page) => page - 1)}
-                        >
-                          Anterior
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={videoPage >= Math.ceil((vdoCipherVideos.data?.count ?? 0) / 40)}
-                          onClick={() => setVideoPage((page) => page + 1)}
-                        >
-                          Siguiente
-                        </Button>
-                      </div>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="l-pdf">Material PDF (opcional, máximo 1 GB)</Label>
@@ -1953,7 +1738,7 @@ function LessonsDialog({
               )}
               <Button
                 type="submit"
-                disabled={upsertMutation.isPending || uploadingPdf || uploadingVdoVideo}
+                disabled={upsertMutation.isPending || uploadingPdf || uploadingVideo}
                 className="font-cond uppercase tracking-wide"
               >
                 {upsertMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
