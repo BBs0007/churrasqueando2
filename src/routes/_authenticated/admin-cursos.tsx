@@ -35,6 +35,8 @@ import {
   adminCreateLessonPdfUploadUrl,
   adminListCoursePracticalSubmissions,
   adminReviewCoursePracticalSubmission,
+  adminListCourseAssessmentAttempts,
+  adminGrantCourseAssessmentRetry,
   type ClubCourse,
   type CourseSubcourse,
   type CourseLesson,
@@ -690,6 +692,7 @@ function SubcoursesDialog({
   });
   const [deleteTarget, setDeleteTarget] = useState<CourseSubcourse | null>(null);
   const [reviewSubcourse, setReviewSubcourse] = useState<CourseSubcourse | null>(null);
+  const [reviewExamSubcourse, setReviewExamSubcourse] = useState<CourseSubcourse | null>(null);
   const [theorySubcourse, setTheorySubcourse] = useState<CourseSubcourse | null>(null);
   const [practicalSubcourse, setPracticalSubcourse] = useState<CourseSubcourse | null>(null);
   const list = subcourses.data ?? [];
@@ -798,6 +801,14 @@ function SubcoursesDialog({
                     aria-label={`Revisar entregas de ${subcourse.title}`}
                   >
                     <ClipboardCheck className="h-3.5 w-3.5" /> Entregas
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setReviewExamSubcourse(subcourse)}
+                    aria-label={`Revisar exámenes teóricos de ${subcourse.title}`}
+                  >
+                    <FileText className="h-3.5 w-3.5" /> Intentos teóricos
                   </Button>
                   <Button
                     variant="outline"
@@ -935,6 +946,12 @@ function SubcoursesDialog({
             onClose={() => setReviewSubcourse(null)}
           />
         )}
+        {reviewExamSubcourse && (
+          <CourseTheoryAttemptReviewDialog
+            subcourse={reviewExamSubcourse}
+            onClose={() => setReviewExamSubcourse(null)}
+          />
+        )}
         {theorySubcourse && (
           <TheoreticalExamDialog
             subcourse={theorySubcourse}
@@ -1054,6 +1071,113 @@ function CoursePracticalReviewDialog({
                     {reviewMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
                     Guardar revisión
                   </Button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function CourseTheoryAttemptReviewDialog({
+  subcourse,
+  onClose,
+}: {
+  subcourse: CourseSubcourse;
+  onClose: () => void;
+}) {
+  const fetchAttempts = useServerFn(adminListCourseAssessmentAttempts);
+  const grantRetry = useServerFn(adminGrantCourseAssessmentRetry);
+  const queryClient = useQueryClient();
+  const attempts = useQuery({
+    queryKey: ["admin", "theory-attempts", subcourse.id],
+    queryFn: () => fetchAttempts({ data: { subcourseId: subcourse.id } }),
+  });
+  const grantMutation = useMutation({
+    mutationFn: (userId: string) => grantRetry({ data: { subcourseId: subcourse.id, userId } }),
+    onSuccess: () => {
+      toast.success("Se autorizó un intento adicional");
+      queryClient.invalidateQueries({ queryKey: ["admin", "theory-attempts", subcourse.id] });
+    },
+    onError: (error: unknown) =>
+      toast.error(errorMessage(error, "No se pudo autorizar el nuevo intento")),
+  });
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Intentos del examen teórico · {subcourse.title}</DialogTitle>
+          <DialogDescription>
+            Revisa las respuestas y el resultado. Cada socio tiene un intento; puedes autorizar uno
+            adicional cuando sea necesario.
+          </DialogDescription>
+        </DialogHeader>
+        {attempts.isLoading ? (
+          <div className="flex justify-center py-8">
+            <Loader2 className="h-5 w-5 animate-spin text-primary" />
+          </div>
+        ) : attempts.isError ? (
+          <p role="alert" className="text-sm text-destructive">
+            {errorMessage(attempts.error, "No se pudieron cargar los intentos teóricos.")}
+          </p>
+        ) : attempts.data.length === 0 ? (
+          <p className="py-8 text-center text-sm text-muted-foreground">
+            Todavía no hay intentos de examen para este subcurso.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {attempts.data.map((attempt) => (
+              <article key={attempt.id} className="space-y-3 rounded-xl border border-border p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-foreground">{attempt.authorName}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {new Date(attempt.createdAt).toLocaleString("es-BO")} · Resultado:{" "}
+                      {attempt.score} de {attempt.questionCount}
+                    </p>
+                  </div>
+                  {attempt.retryAuthorized ? (
+                    <span className="text-xs font-medium text-primary">
+                      Intento adicional autorizado
+                    </span>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={grantMutation.isPending}
+                      onClick={() => grantMutation.mutate(attempt.userId)}
+                    >
+                      {grantMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+                      Autorizar otro intento
+                    </Button>
+                  )}
+                </div>
+                <div className="space-y-2 border-t border-border pt-3">
+                  {attempt.responses.map((response, index) => (
+                    <div
+                      key={`${attempt.id}-${index}`}
+                      className="rounded-lg bg-muted/40 p-3 text-sm"
+                    >
+                      <p className="font-medium text-foreground">
+                        {index + 1}. {response.question}
+                      </p>
+                      <p className="mt-1 text-muted-foreground">
+                        Respuesta enviada: {response.selectedAnswer}
+                      </p>
+                      <p className="text-muted-foreground">
+                        Respuesta correcta: {response.correctAnswer}
+                        {response.isCorrect === null
+                          ? ""
+                          : response.isCorrect
+                            ? " · Correcta"
+                            : " · Incorrecta"}
+                      </p>
+                    </div>
+                  ))}
                 </div>
               </article>
             ))}

@@ -482,6 +482,33 @@ export type Database = {
         };
         Relationships: [];
       };
+      course_assessment_retry_grants: {
+        Row: {
+          granted_at: string;
+          granted_by: string;
+          id: string;
+          subcourse_id: string;
+          used_at: string | null;
+          user_id: string;
+        };
+        Insert: {
+          granted_at?: string;
+          granted_by: string;
+          id?: string;
+          subcourse_id: string;
+          used_at?: string | null;
+          user_id: string;
+        };
+        Update: {
+          granted_at?: string;
+          granted_by?: string;
+          id?: string;
+          subcourse_id?: string;
+          used_at?: string | null;
+          user_id?: string;
+        };
+        Relationships: [];
+      };
       course_practical_upload_tickets: {
         Row: {
           consumed_at: string | null;

@@ -136,75 +136,81 @@ export function CourseSubcourseAssessment({ subcourseId }: { subcourseId: string
       </div>
 
       {questions.length > 0 && (
-        <form
-          className="space-y-4 rounded-xl border border-white/10 bg-white/5 p-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (Object.keys(answers).length !== questions.length) {
-              toast.error("Responde todas las preguntas antes de enviar");
-              return;
-            }
-            examMutation.mutate();
-          }}
-        >
+        <div className="space-y-4 rounded-xl border border-white/10 bg-white/5 p-4">
           <h3 className="font-cond text-sm font-semibold uppercase tracking-wide text-white">
             Examen teórico
           </h3>
-          {questions.map((question, index) => (
-            <fieldset key={question.id} className="space-y-2">
-              <legend className="text-sm font-medium text-white/85">
-                {index + 1}. {question.question}
-                <span className="ml-2 text-xs font-normal text-primary">
-                  {question.type === "true_false" ? "Verdadero o falso" : "Opción múltiple"}
-                </span>
-              </legend>
-              {question.options.map((option, optionIndex) => (
-                <label
-                  key={`${question.id}-${optionIndex}`}
-                  className="flex items-center gap-2 text-sm text-white/65"
-                >
-                  <input
-                    type="radio"
-                    name={question.id}
-                    checked={answers[question.id] === optionIndex}
-                    onChange={() =>
-                      setAnswers((current) => ({ ...current, [question.id]: optionIndex }))
-                    }
-                    disabled={!!examResult}
-                  />
-                  {option}
-                </label>
-              ))}
-            </fieldset>
-          ))}
           {examResult ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-white/75">
-              <span>
-                Resultado: {examResult.score} de {examResult.total}. Puedes volver a intentarlo
-                cuando quieras.
-              </span>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setAnswers({});
-                  setExamResult(null);
+            <p className="text-sm text-white/75">
+              Examen enviado. Resultado: {examResult.score} de {examResult.total}. Solo tienes un
+              intento; si necesitas repetirlo, solicita autorización al administrador.
+            </p>
+          ) : !assessment.data.canTakeExam ? (
+            <p className="text-sm text-white/75">
+              Ya enviaste este examen
+              {assessment.data.latestAttempt
+                ? ` y obtuviste ${assessment.data.latestAttempt.score} de ${assessment.data.latestAttempt.total}`
+                : ""}
+              . Solo tienes un intento. Si necesitas repetirlo, solicita autorización al
+              administrador.
+            </p>
+          ) : (
+            <>
+              {assessment.data.retryAuthorized && (
+                <p className="text-sm text-primary">
+                  El administrador autorizó un intento adicional. El permiso se usará al enviar el
+                  examen.
+                </p>
+              )}
+              <form
+                className="space-y-4"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (Object.keys(answers).length !== questions.length) {
+                    toast.error("Responde todas las preguntas antes de enviar");
+                    return;
+                  }
+                  examMutation.mutate();
                 }}
               >
-                Intentar de nuevo
-              </Button>
-            </div>
-          ) : (
-            <Button
-              type="submit"
-              disabled={examMutation.isPending}
-              className="font-cond uppercase tracking-wide"
-            >
-              {examMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-              Enviar respuestas
-            </Button>
+                {questions.map((question, index) => (
+                  <fieldset key={question.id} className="space-y-2">
+                    <legend className="text-sm font-medium text-white/85">
+                      {index + 1}. {question.question}
+                      <span className="ml-2 text-xs font-normal text-primary">
+                        {question.type === "true_false" ? "Verdadero o falso" : "Opción múltiple"}
+                      </span>
+                    </legend>
+                    {question.options.map((option, optionIndex) => (
+                      <label
+                        key={`${question.id}-${optionIndex}`}
+                        className="flex items-center gap-2 text-sm text-white/65"
+                      >
+                        <input
+                          type="radio"
+                          name={question.id}
+                          checked={answers[question.id] === optionIndex}
+                          onChange={() =>
+                            setAnswers((current) => ({ ...current, [question.id]: optionIndex }))
+                          }
+                        />
+                        {option}
+                      </label>
+                    ))}
+                  </fieldset>
+                ))}
+                <Button
+                  type="submit"
+                  disabled={examMutation.isPending}
+                  className="font-cond uppercase tracking-wide"
+                >
+                  {examMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+                  Enviar respuestas
+                </Button>
+              </form>
+            </>
           )}
-        </form>
+        </div>
       )}
 
       {practicalTask.trim() && (

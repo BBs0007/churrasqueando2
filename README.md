@@ -31,3 +31,5 @@ npm run dev
 ## Course videos
 
 In Admin > Cursos, upload lesson videos directly to Supabase Storage (MP4, WebM, or OGG, up to 1 GB). Videos are played in the browser's native player. Replace any lesson video that was previously hosted by an external provider with its original file and save it before applying `supabase/migrations/20261201120000_remove_vdocipher_course_videos.sql`. That migration stops with an error if any old provider video still lacks a Supabase URL. Then apply `supabase/migrations/20261201130000_fix_course_watch_heartbeat_tolerance.sql` and `supabase/migrations/20261201140000_increase_course_watch_heartbeat_tolerance.sql` in order. The latter allows extra heartbeat timing jitter at 2x while preserving the 95% watch requirement.
+
+The theoretical course exam allows one attempt per member and subcourse. Admins can inspect submitted answers and authorize one additional attempt at a time from the subcourse's "Intentos teóricos" panel. Apply `supabase/migrations/20261201150000_course_assessment_single_attempt.sql` to enable this restriction and retry grants.

@@ -834,10 +834,39 @@ export const getCourseSubcourseAssessment = createServerFn({ method: "GET" })
       .single();
     if (error) throw error;
     const questions = validatePublicExamQuestions(row.exam_questions);
+    const [attemptsResult, retryGrantResult] = await Promise.all([
+      supabaseAdmin
+        .from("course_assessment_attempts")
+        .select("score, question_count, created_at")
+        .eq("subcourse_id", data.subcourseId)
+        .eq("user_id", context.userId)
+        .order("created_at", { ascending: false }),
+      supabaseAdmin
+        .from("course_assessment_retry_grants")
+        .select("id")
+        .eq("subcourse_id", data.subcourseId)
+        .eq("user_id", context.userId)
+        .is("used_at", null)
+        .maybeSingle(),
+    ]);
+    if (attemptsResult.error) throw attemptsResult.error;
+    if (retryGrantResult.error) throw retryGrantResult.error;
+    const attempts = attemptsResult.data ?? [];
+    const latestAttempt = attempts[0];
+    const retryAuthorized = !!retryGrantResult.data;
     return {
       subcourseTitle: row.title,
       questions,
       practicalTask: row.practical_task,
+      latestAttempt: latestAttempt
+        ? {
+            score: latestAttempt.score,
+            total: latestAttempt.question_count,
+            submittedAt: latestAttempt.created_at,
+          }
+        : null,
+      retryAuthorized,
+      canTakeExam: attempts.length === 0 || retryAuthorized,
     };
   });
 
@@ -1104,6 +1133,139 @@ export const adminReviewCoursePracticalSubmission = createServerFn({ method: "PO
       })
       .eq("id", data.submissionId);
     if (error) throw error;
+    return { ok: true };
+  });
+
+export const adminListCourseAssessmentAttempts = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: { subcourseId: string }) => {
+    if (!input?.subcourseId) throw new Error("Falta el subcurso");
+    return input;
+  })
+  .handler(async ({ data, context }) => {
+    await assertAdmin(context);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const [attemptsResult, subcourseResult, keyResult, grantsResult] = await Promise.all([
+      supabaseAdmin
+        .from("course_assessment_attempts")
+        .select("id, user_id, answers, score, question_count, created_at")
+        .eq("subcourse_id", data.subcourseId)
+        .order("created_at", { ascending: false }),
+      supabaseAdmin
+        .from("club_subcourses")
+        .select("exam_questions")
+        .eq("id", data.subcourseId)
+        .single(),
+      supabaseAdmin
+        .from("course_subcourse_exam_keys")
+        .select("answer_key")
+        .eq("subcourse_id", data.subcourseId)
+        .maybeSingle(),
+      supabaseAdmin
+        .from("course_assessment_retry_grants")
+        .select("user_id")
+        .eq("subcourse_id", data.subcourseId)
+        .is("used_at", null),
+    ]);
+    if (attemptsResult.error) throw attemptsResult.error;
+    if (subcourseResult.error) throw subcourseResult.error;
+    if (keyResult.error) throw keyResult.error;
+    if (grantsResult.error) throw grantsResult.error;
+
+    const questions = validatePublicExamQuestions(subcourseResult.data.exam_questions);
+    const answerKey =
+      keyResult.data?.answer_key &&
+      typeof keyResult.data.answer_key === "object" &&
+      !Array.isArray(keyResult.data.answer_key)
+        ? (keyResult.data.answer_key as Record<string, number>)
+        : {};
+    const attempts = attemptsResult.data ?? [];
+    const userIds = [...new Set(attempts.map((attempt) => attempt.user_id))];
+    const { data: profiles, error: profilesError } = userIds.length
+      ? await supabaseAdmin.from("profiles").select("id, full_name, email").in("id", userIds)
+      : { data: [], error: null };
+    if (profilesError) throw profilesError;
+    const profileById = new Map((profiles ?? []).map((profile) => [profile.id, profile]));
+    const usersWithRetry = new Set((grantsResult.data ?? []).map((grant) => grant.user_id));
+
+    return attempts.map((attempt) => {
+      const profile = profileById.get(attempt.user_id);
+      const answers =
+        attempt.answers && typeof attempt.answers === "object" && !Array.isArray(attempt.answers)
+          ? (attempt.answers as Record<string, unknown>)
+          : {};
+      return {
+        id: attempt.id,
+        userId: attempt.user_id,
+        authorName: profile?.full_name?.trim() || profile?.email || "Socio del Club",
+        score: attempt.score,
+        questionCount: attempt.question_count,
+        createdAt: attempt.created_at,
+        retryAuthorized: usersWithRetry.has(attempt.user_id),
+        responses: questions.map((question) => {
+          const submittedIndex =
+            typeof answers[question.id] === "number" ? (answers[question.id] as number) : -1;
+          const correctIndex = answerKey[question.id];
+          return {
+            question: question.question,
+            selectedAnswer:
+              submittedIndex >= 0 && submittedIndex < question.options.length
+                ? question.options[submittedIndex]
+                : "Sin respuesta",
+            correctAnswer:
+              Number.isInteger(correctIndex) &&
+              correctIndex >= 0 &&
+              correctIndex < question.options.length
+                ? question.options[correctIndex]
+                : "Respuesta correcta no configurada",
+            isCorrect:
+              Number.isInteger(correctIndex) && correctIndex >= 0
+                ? submittedIndex === correctIndex
+                : null,
+          };
+        }),
+      };
+    });
+  });
+
+export const adminGrantCourseAssessmentRetry = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: { subcourseId: string; userId: string }) => {
+    if (!input?.subcourseId || !input.userId) throw new Error("Faltan datos del intento");
+    return input;
+  })
+  .handler(async ({ data, context }) => {
+    await assertAdmin(context);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { count, error: attemptsError } = await supabaseAdmin
+      .from("course_assessment_attempts")
+      .select("id", { count: "exact", head: true })
+      .eq("subcourse_id", data.subcourseId)
+      .eq("user_id", data.userId);
+    if (attemptsError) throw attemptsError;
+    if (!count) throw new Error("Este socio todavía no ha enviado un examen teórico");
+
+    const { data: existingGrant, error: grantLookupError } = await supabaseAdmin
+      .from("course_assessment_retry_grants")
+      .select("id")
+      .eq("subcourse_id", data.subcourseId)
+      .eq("user_id", data.userId)
+      .is("used_at", null)
+      .maybeSingle();
+    if (grantLookupError) throw grantLookupError;
+    if (existingGrant) throw new Error("Este socio ya tiene un intento adicional autorizado");
+
+    const { error: insertError } = await supabaseAdmin
+      .from("course_assessment_retry_grants")
+      .insert({
+        subcourse_id: data.subcourseId,
+        user_id: data.userId,
+        granted_by: context.userId,
+      });
+    if (insertError?.code === "23505") {
+      throw new Error("Este socio ya tiene un intento adicional autorizado");
+    }
+    if (insertError) throw insertError;
     return { ok: true };
   });
 
