@@ -890,7 +890,8 @@ export const getCourseSubcourseAssessment = createServerFn({ method: "GET" })
   })
   .handler(async ({ data, context }) => {
     const { isMember, isAdmin } = await requireCourseAccess(context);
-    if (!isMember && !isAdmin) throw new Error("Solo los socios activos pueden realizar las evaluaciones");
+    if (!isMember && !isAdmin)
+      throw new Error("Solo los socios activos pueden realizar las evaluaciones");
     await assertSubcourseAvailable(data.subcourseId, isAdmin);
     await assertSubcourseLessonsCompleted(data.subcourseId, context.userId, isAdmin);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -918,7 +919,8 @@ export const submitCourseSubcourseExam = createServerFn({ method: "POST" })
   })
   .handler(async ({ data, context }) => {
     const { isMember, isAdmin } = await requireCourseAccess(context);
-    if (!isMember && !isAdmin) throw new Error("Solo los socios activos pueden realizar las evaluaciones");
+    if (!isMember && !isAdmin)
+      throw new Error("Solo los socios activos pueden realizar las evaluaciones");
     await assertSubcourseAvailable(data.subcourseId, isAdmin);
     await assertSubcourseLessonsCompleted(data.subcourseId, context.userId, isAdmin);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");

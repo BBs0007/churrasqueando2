@@ -328,7 +328,9 @@ function CourseDetail({
   const sendWatchHeartbeat = useCallback(
     async (sessionId: string, ended = false) => {
       const video = vdoCipherPlayerRef.current ?? videoRef.current;
-      if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
+      if (!video || !Number.isFinite(video.duration) || video.duration <= 0) {
+        throw new Error("No se pudo leer la duración del video para validar el avance");
+      }
       await recordLessonWatch({
         data: {
           sessionId,
@@ -344,7 +346,19 @@ function CourseDetail({
 
   const ensureWatchSession = async (): Promise<string | null> => {
     if (!active || active.completed || !isMember) return null;
-    if (watchSessionRef.current) return watchSessionRef.current;
+    if (watchSessionRef.current) {
+      try {
+        await sendWatchHeartbeat(watchSessionRef.current);
+      } catch (error) {
+        if (!watchErrorShownRef.current) {
+          toast.error(
+            error instanceof Error ? error.message : "No se pudo guardar el avance del video",
+          );
+          watchErrorShownRef.current = true;
+        }
+      }
+      return watchSessionRef.current;
+    }
     if (watchSessionPromiseRef.current) return watchSessionPromiseRef.current;
     if (watchStartPendingRef.current) return null;
 
@@ -359,9 +373,7 @@ function CourseDetail({
         return sessionId;
       } catch (error) {
         if (!watchErrorShownRef.current) {
-          toast.error(
-            error instanceof Error ? error.message : "No se pudo iniciar el seguimiento",
-          );
+          toast.error(error instanceof Error ? error.message : "No se pudo iniciar el seguimiento");
           watchErrorShownRef.current = true;
         }
         return null;
@@ -388,12 +400,6 @@ function CourseDetail({
     try {
       await sendWatchHeartbeat(sessionId, true);
       setVideoEnded(true);
-      if (active && isMember) {
-        completeMutation.mutate({
-          lessonId: active.id,
-          sessionId,
-        });
-      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "No se pudo validar el final del video");
     }
