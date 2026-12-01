@@ -311,21 +311,29 @@ function CourseDetail({
     if (videoRef.current) videoRef.current.playbackRate = playbackRate;
   }, [playbackRate]);
 
+  const watchHeartbeatQueueRef = useRef<Promise<void>>(Promise.resolve());
+
   const sendWatchHeartbeat = useCallback(
-    async (sessionId: string, ended = false) => {
-      const video = videoRef.current;
-      if (!video || !Number.isFinite(video.duration) || video.duration <= 0) {
-        throw new Error("No se pudo leer la duración del video para validar el avance");
-      }
-      await recordLessonWatch({
-        data: {
-          sessionId,
-          positionSeconds: video.currentTime,
-          durationSeconds: video.duration,
-          isPlaying: !video.paused || ended,
-          ended,
-        },
-      });
+    (sessionId: string, ended = false) => {
+      const request = watchHeartbeatQueueRef.current
+        .catch(() => undefined)
+        .then(async () => {
+          const video = videoRef.current;
+          if (!video || !Number.isFinite(video.duration) || video.duration <= 0) {
+            throw new Error("No se pudo leer la duración del video para validar el avance");
+          }
+          await recordLessonWatch({
+            data: {
+              sessionId,
+              positionSeconds: video.currentTime,
+              durationSeconds: video.duration,
+              isPlaying: !video.paused || ended,
+              ended,
+            },
+          });
+        });
+      watchHeartbeatQueueRef.current = request;
+      return request;
     },
     [recordLessonWatch],
   );
@@ -376,16 +384,12 @@ function CourseDetail({
 
   const handleVideoPlay = () => {
     setIsPlaying(true);
-    void ensureWatchSession()
-      .then(async (sessionId) => {
-        if (sessionId) await sendWatchHeartbeat(sessionId);
-      })
-      .catch((error: unknown) => {
-        if (!watchErrorShownRef.current) {
-          toast.error(getCourseErrorMessage(error, "No se pudo guardar el avance del video"));
-          watchErrorShownRef.current = true;
-        }
-      });
+    void ensureWatchSession().catch((error: unknown) => {
+      if (!watchErrorShownRef.current) {
+        toast.error(getCourseErrorMessage(error, "No se pudo guardar el avance del video"));
+        watchErrorShownRef.current = true;
+      }
+    });
   };
 
   const handleVideoEnded = async () => {
