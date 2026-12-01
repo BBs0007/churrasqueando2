@@ -394,7 +394,7 @@ function CourseDetail({
       setVideoEnded(true);
       return;
     }
-    const sessionId = await ensureWatchSession();
+    const sessionId = watchSessionRef.current ?? (await ensureWatchSession());
     if (!sessionId) {
       if (!watchErrorShownRef.current) {
         toast.error("No se pudo validar la reproducción. Vuelve a reproducir el video.");
