@@ -1,6 +1,8 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { ArrowLeft, Check, MessageCircle } from "lucide-react";
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 
 import { Header } from "@/components/Header";
 import { MapPicker, type LatLng } from "@/components/MapPicker";
@@ -16,7 +18,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { BUSINESS } from "@/data/business";
-import { CATERING_MIN_PEOPLE, cateringNotes, cateringPackages } from "@/data/catering";
+import { CATERING_MIN_PEOPLE, cateringNotes } from "@/data/catering";
+import { getPublicCateringPackages } from "@/lib/catering.functions";
 
 export const Route = createFileRoute("/reserva-catering")({
   head: () => ({
@@ -40,11 +43,14 @@ export const Route = createFileRoute("/reserva-catering")({
 });
 
 function ReservaCatering() {
-  const [selectedId, setSelectedId] = useState(cateringPackages[0]!.id);
-  const selected = cateringPackages.find((p) => p.id === selectedId) ?? cateringPackages[0]!;
-  const selectedLabel =
-    `${selected.name} ${selected.highlight ?? ""}`.trim() + ` — ${selected.price} Bs p/p`;
-
+  const fetchPackages = useServerFn(getPublicCateringPackages);
+  const packages = useQuery({
+    queryKey: ["public-catering"],
+    queryFn: () => fetchPackages(),
+  });
+  const cateringPackages = packages.data ?? [];
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selected = cateringPackages.find((p) => p.id === selectedId) ?? cateringPackages[0];
   const [form, setForm] = useState({
     name: "",
     guests: "",
@@ -57,6 +63,41 @@ function ReservaCatering() {
   const [sent, setSent] = useState(false);
   const [mapLocation, setMapLocation] = useState<LatLng | null>(null);
 
+  if (packages.isLoading) {
+    return (
+      <div className="min-h-screen bg-background">
+        <Header />
+        <main className="mx-auto flex max-w-lg justify-center px-4 py-24 text-sm text-muted-foreground">
+          Cargando opciones de catering...
+        </main>
+      </div>
+    );
+  }
+
+  if (packages.isError) {
+    return (
+      <div className="min-h-screen bg-background">
+        <Header />
+        <main className="mx-auto max-w-lg px-4 py-24 text-center text-sm text-destructive">
+          No se pudieron cargar las opciones de catering: {packages.error.message}
+        </main>
+      </div>
+    );
+  }
+
+  if (!selected) {
+    return (
+      <div className="min-h-screen bg-background">
+        <Header />
+        <main className="mx-auto max-w-lg px-4 py-24 text-center text-sm text-muted-foreground">
+          Todavía no hay paquetes de catering publicados.
+        </main>
+      </div>
+    );
+  }
+
+  const selectedLabel =
+    `${selected.name} ${selected.highlight}`.trim() + ` — ${selected.price} Bs p/p`;
   const guestsValue = form.guests === "" ? 0 : Number(form.guests);
   const guestCount =
     Number.isFinite(guestsValue) && guestsValue >= CATERING_MIN_PEOPLE ? guestsValue : 0;

@@ -194,6 +194,7 @@ function ReservarCatering() {
                   alt=""
                   aria-hidden="true"
                   loading="lazy"
+                  decoding="async"
                   className="absolute inset-0 h-full w-full scale-110 object-cover opacity-35 blur-2xl"
                 />
                 <img
@@ -202,6 +203,8 @@ function ReservarCatering() {
                     hasConfiguredImages ? "" : " · imagen de ejemplo"
                   }`}
                   loading="lazy"
+                  decoding="async"
+                  fetchPriority="high"
                   className="relative z-[1] h-full w-full object-contain p-1 sm:p-2"
                 />
                 {!hasConfiguredImages && (
