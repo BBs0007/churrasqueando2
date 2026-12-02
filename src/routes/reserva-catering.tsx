@@ -177,27 +177,59 @@ function ReservaCatering() {
               Paquete seleccionado
             </h2>
             <p className="mt-1 text-sm text-muted-foreground">{selectedLabel}</p>
-            <div className="mt-4 space-y-2">
+            <div className="mt-4 space-y-4">
               <p className="font-cond text-sm font-bold uppercase tracking-[0.2em] text-primary">
                 Incluye:
+                {selected.includesNote && (
+                  <span className="ml-2 normal-case tracking-normal text-muted-foreground">
+                    ({selected.includesNote})
+                  </span>
+                )}
               </p>
-              <ul className="grid gap-2 sm:grid-cols-2">
-                {selected.cortes.map((c) => (
-                  <li key={c} className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <Check className="h-4 w-4 shrink-0 text-primary" /> {c}
-                  </li>
-                ))}
-                {selected.guarniciones.map((g) => (
-                  <li key={g} className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <Check className="h-4 w-4 shrink-0 text-primary" /> {g}
-                  </li>
-                ))}
-                {selected.utencilios.map((u) => (
-                  <li key={u} className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <Check className="h-4 w-4 shrink-0 text-primary" /> {u}
-                  </li>
-                ))}
-              </ul>
+              {selected.picada && (
+                <p className="text-sm text-muted-foreground">
+                  <span className="font-cond font-bold uppercase tracking-[0.2em] text-foreground">
+                    Picada:{" "}
+                  </span>
+                  {selected.picada}
+                </p>
+              )}
+              <div className="grid gap-4 sm:grid-cols-2">
+                {[
+                  { title: "Cortes de carne", items: selected.cortes },
+                  { title: "Guarniciones", items: selected.guarniciones },
+                  { title: "Utensilios", items: selected.utencilios },
+                ].map(
+                  ({ title, items }) =>
+                    items.length > 0 && (
+                      <div key={title}>
+                        <p className="font-cond text-xs font-bold uppercase tracking-[0.18em] text-foreground">
+                          {title}
+                        </p>
+                        <ul className="mt-2 space-y-2">
+                          {items.map((item) => (
+                            <li
+                              key={item}
+                              className="flex items-center gap-2 text-sm text-muted-foreground"
+                            >
+                              <Check className="h-4 w-4 shrink-0 text-primary" /> {item}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ),
+                )}
+              </div>
+              {selected.cortes.length === 0 &&
+                selected.guarniciones.length === 0 &&
+                selected.utencilios.length === 0 &&
+                !selected.includesNote &&
+                !selected.picada && (
+                  <p className="text-sm text-muted-foreground">
+                    Los detalles de este paquete todavía no están disponibles. Contáctanos para
+                    confirmar qué incluye.
+                  </p>
+                )}
             </div>
           </section>
 
